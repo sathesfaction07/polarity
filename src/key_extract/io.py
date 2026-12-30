@@ -10,43 +10,57 @@ from .models import ROW_FIELDS, Extraction, as_row
 KNOWN_FIELDS = frozenset({"id", "expression", "note"})
 
 
-def load_expressions(path: Path) -> list[tuple[str, str]]:
+def load_expressions(
+    path: Path, skipped: list[str] | None = None
+) -> list[tuple[str, str]]:
     """
     Read `(id, expression)` pairs from CSV or JSON.
 
     Rows without an expression are skipped rather than failing the file, because one
     blank line in a 900-row export should not stop the run before anything happens.
-    A missing id is filled from the row number so every result can be traced back.
+    Each one is named in `skipped`, when a list is given. A missing id is filled from the row
+    number so every result can be traced back.
     """
     if not path.exists():
         raise FileNotFoundError(f"input not found: {path}")
 
     suffix = path.suffix.lower()
     if suffix == ".json":
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(path.read_text(encoding="utf-8-sig"))
         if isinstance(raw, dict):
-            raw = raw.get("expressions", [])
+            raw = raw.get("expressions")
+        if not isinstance(raw, list):
+            raise ValueError(f"{path.name}: expected a list, or an object with \"expressions\"")
         rows = list(raw)
     elif suffix == ".csv":
         with path.open(encoding="utf-8-sig", newline="") as handle:
-            rows = list(csv.DictReader(handle))
+            reader = csv.DictReader(handle)
+            rows = list(reader)
+            if "expression" not in (reader.fieldnames or []):
+                columns = ", ".join(reader.fieldnames or []) or "nothing"
+                raise ValueError(f"{path.name}: no column named 'expression' (found: {columns})")
     else:
         raise ValueError(f"unsupported input type '{suffix}'; use .csv or .json")
 
     out: list[tuple[str, str]] = []
+    skipped = [] if skipped is None else skipped
     for index, row in enumerate(rows, start=1):
         if isinstance(row, str):
             # A bare list of expression strings is a reasonable thing to hand this.
             expression = row.strip()
             if expression:
                 out.append((f"row-{index}", expression))
+            else:
+                skipped.append(f"row-{index}")
             continue
         if not isinstance(row, dict):
+            skipped.append(f"row-{index}")
             continue
         expression = str(row.get("expression", "") or "").strip()
-        if not expression:
-            continue
         identifier = str(row.get("id", "") or "").strip() or f"row-{index}"
+        if not expression:
+            skipped.append(identifier)
+            continue
         out.append((identifier, expression))
 
     return out
@@ -75,7 +89,7 @@ def write_json(results: Sequence[Extraction], path: Path) -> None:
             "total": len(results),
             "ok": sum(1 for result in results if result.ok),
             "errors": sum(1 for result in results if not result.ok),
-            "contradictions": sum(1 for result in results if result.contradictions),
+            "contradictions": sum(1 for result in results if result.impossible),
         },
         "results": [result.model_dump() for result in results],
     }
@@ -104,6 +118,9 @@ def write_excel(results: Sequence[Extraction], path: Path) -> None:
     for result in results:
         row = as_row(result)
         sheet.append([row[field] for field in ROW_FIELDS])
+        for cell in sheet[sheet.max_row]:
+            if cell.data_type == "f":  # text that starts with =, not a formula to run
+                cell.data_type = "s"
         colour = "C6EFCE" if result.ok else "FFC7CE"
         sheet.cell(row=sheet.max_row, column=status_column).fill = PatternFill(
             start_color=colour, end_color=colour, fill_type="solid"

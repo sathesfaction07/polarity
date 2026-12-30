@@ -14,7 +14,8 @@ SYSTEM = """You interpret product classification expressions and report what eac
 
 Rules:
 1. Return JSON only. No prose, no code fences.
-2. Every keyword in the expression must appear exactly once in your output.
+2. Report every keyword as it is written. One that occurs twice with different polarities
+   appears twice.
 3. Assign each keyword one polarity:
    required    - the rule cannot match unless this keyword is present
    optional    - one of several alternatives; the rule can match without it
@@ -83,10 +84,13 @@ class _LLMProvider(Provider):
                 # would turn a model's confusion into a confident wrong answer.
                 logger.warning("%s returned unknown polarity %r", self.name, polarity)
                 return None
+            wildcard = surface.endswith("*") and len(surface) > 1
+            surface = surface[:-1] if wildcard else surface
             keywords.append(
                 Keyword(
                     surface=surface,
                     normalized=normalize(surface),
+                    wildcard=wildcard,
                     field=str(entry.get("field", "")).strip(),
                     polarity=Polarity(polarity),
                     position=position,
@@ -94,6 +98,13 @@ class _LLMProvider(Provider):
             )
 
         if not keywords:
+            return None
+        # The quotes and spacing may differ, the words may not. A keyword that is not in the
+        # rule was made up.
+        written = normalize(expression)
+        invented = [k.surface for k in keywords if k.normalized.rstrip("*") not in written]
+        if invented:
+            logger.warning("%s named keywords that are not in the rule: %s", self.name, invented)
             return None
 
         return Extraction(
@@ -152,18 +163,21 @@ class BedrockProvider(_LLMProvider):
             return None
 
 
-class VertexProvider(_LLMProvider):
-    name = "vertex"
+class GeminiProvider(_LLMProvider):
+    """
+    Gemini, through GOOGLE_API_KEY (there is a free tier, and Google may use what is sent on it
+    to improve its products) or, with GOOGLE_GENAI_USE_VERTEXAI=true, through Vertex AI.
+    """
 
-    def __init__(self, project: str, location: str, model_name: str) -> None:
-        self.project = project
-        self.location = location
+    name = "gemini"
+
+    def __init__(self, model_name: str) -> None:
         self.model_name = model_name
 
     @classmethod
     def is_available(cls) -> bool:
         try:
-            import vertexai  # noqa: F401
+            from google import genai  # noqa: F401
         except ImportError:
             return False
         return True
@@ -172,38 +186,34 @@ class VertexProvider(_LLMProvider):
     def unavailable_reason(cls) -> str:
         if cls.is_available():
             return ""
-        return "google-cloud-aiplatform is not installed - run: pip install 'polarity[vertex]'"
+        return "google-genai is not installed - run: pip install 'polarity[gemini]'"
 
     def _complete(self, expression: str) -> str | None:
         try:
-            import vertexai
-            from vertexai.generative_models import GenerativeModel
-        except ImportError:
-            return None
-        if not self.project:
-            logger.warning("vertex needs KE_GCP_PROJECT to be set")
-            return None
-        try:
-            vertexai.init(project=self.project, location=self.location)
-            model = GenerativeModel(self.model_name, system_instruction=SYSTEM)
-            response = model.generate_content(
-                expression, generation_config={"temperature": 0, "max_output_tokens": 1500}
+            from google import genai
+            from google.genai import types
+
+            response = genai.Client().models.generate_content(
+                model=self.model_name,
+                contents=expression,
+                config=types.GenerateContentConfig(
+                    temperature=0,
+                    system_instruction=SYSTEM,
+                    response_mime_type="application/json",
+                ),
             )
             return response.text
         except Exception as exc:  # noqa: BLE001 - any failure means fall back
-            logger.warning("vertex call failed: %s", exc)
+            logger.warning("gemini call failed: %s", str(exc)[:300])
             return None
 
 
 def _extract_json(text: str) -> dict | None:
-    try:
-        return json.loads(text)
-    except json.JSONDecodeError:
-        pass
     match = _JSON_BLOCK.search(text)
     if match is None:
         return None
     try:
-        return json.loads(match.group())
+        found = json.loads(match.group())
+        return found if isinstance(found, dict) else None
     except json.JSONDecodeError:
         return None

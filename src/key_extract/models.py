@@ -4,6 +4,8 @@ from enum import StrEnum
 
 from pydantic import BaseModel, Field
 
+from .text import identity
+
 
 class Polarity(StrEnum):
     """
@@ -37,14 +39,19 @@ class Keyword(BaseModel):
 
     @property
     def key(self) -> tuple[str, str]:
-        """Identity for diffing: the field plus the normalised value."""
-        return (self.field, self.normalized)
+        """Identity for diffing: field and value, both normalised. `tit*` is not `tit`."""
+        return identity(self.field, self.surface, self.wildcard)
 
     def render(self) -> str:
         body = f'"{self.surface}"' if self.quoted else self.surface
         if self.wildcard:
             body += "*"
         return f"{self.field}:{body}" if self.field else body
+
+
+def show_key(key: tuple[str, str]) -> str:
+    field, value = key
+    return f"{field}:{value}" if field else value
 
 
 class Extraction(BaseModel):
@@ -56,6 +63,18 @@ class Extraction(BaseModel):
     depth: int = 0
     source: str = "parser"
     error: str = ""
+    id: str = ""
+    # The next three are worked out over every combination of keywords. None means there were
+    # too many keywords to do that (or a model read the rule), so the labels come from the shape
+    # of the rule alone and may say less than is true.
+    can_match: bool | None = None
+    matches_everything: bool | None = None
+    no_effect: list[str] = Field(default_factory=list)
+
+    @property
+    def impossible(self) -> bool:
+        """The rule can never match anything."""
+        return self.can_match is False or bool(self.contradictions)
 
     @property
     def ok(self) -> bool:
@@ -101,8 +120,7 @@ class Extraction(BaseModel):
         found = []
         for key, polarities in sorted(self.polarities().items()):
             if Polarity.REQUIRED in polarities and Polarity.EXCLUDED in polarities:
-                field, value = key
-                found.append(f"{field}:{value}" if field else value)
+                found.append(show_key(key))
         return found
 
 
@@ -142,8 +160,8 @@ class Diff(BaseModel):
     Comparison of two expression versions.
 
     `structural_only` is true when the keyword sets and polarities are identical but the
-    trees differ -- somebody re-parenthesised. That is a real change in meaning with no
-    change in keywords, and it is exactly what a keyword-list diff cannot see.
+    trees differ -- somebody re-parenthesised. `same_meaning` says whether that, or any other
+    edit, changes what the rule matches, and the two examples show an item it changes for.
     """
 
     left: str
@@ -152,6 +170,10 @@ class Diff(BaseModel):
     left_tree: str = ""
     right_tree: str = ""
     structural_only: bool = False
+    # None: too many keywords to tell.
+    same_meaning: bool | None = None
+    newly_matches: str = ""
+    no_longer_matches: str = ""
     left_contradictions: list[str] = Field(default_factory=list)
     right_contradictions: list[str] = Field(default_factory=list)
     error: str = ""
@@ -172,14 +194,17 @@ class Diff(BaseModel):
 
 
 ROW_FIELDS = (
+    "id",
     "expression",
     "status",
+    "can_match",
     "depth",
     "required",
     "optional",
     "excluded",
     "conditional",
     "keywords",
+    "no_effect",
     "source",
     "error",
 )
@@ -188,9 +213,12 @@ ROW_FIELDS = (
 def as_row(extraction: Extraction) -> dict[str, object]:
     """Flat dict used by every writer, so CSV, JSON and Excel cannot drift apart."""
     counts = extraction.counts()
+    known = {True: "yes", False: "no", None: ""}
     return {
+        "id": extraction.id,
         "expression": extraction.expression,
         "status": "ok" if extraction.ok else "error",
+        "can_match": "no" if extraction.impossible else known[extraction.can_match],
         "depth": extraction.depth,
         "required": counts["required"],
         "optional": counts["optional"],
@@ -199,6 +227,7 @@ def as_row(extraction: Extraction) -> dict[str, object]:
         "keywords": "; ".join(
             f"{keyword.render()}[{keyword.polarity.value}]" for keyword in extraction.keywords
         ),
+        "no_effect": "; ".join(extraction.no_effect),
         "source": extraction.source,
         "error": extraction.error,
     }

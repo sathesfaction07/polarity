@@ -4,6 +4,8 @@
 
 Accepted
 
+**Corrected on 30 December 2026.** This record rejected an exact answer as too expensive. With each combination of keywords as one bit of an integer, 20 keywords take about 0.01 seconds, so `core/exact.py` now settles what the structural rule understates. The rule described here is still what separates `optional` from `conditional`, and all there is above 20 keywords.
+
 ## Context
 
 The point of this tool is to answer "what does this keyword mean in this rule". The obvious implementation walks the AST counting negations:

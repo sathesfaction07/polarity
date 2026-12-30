@@ -1,9 +1,10 @@
 from __future__ import annotations
 
-from ..models import Extraction, Keyword, Polarity
+from ..models import Extraction, Keyword, Polarity, show_key
 from ..syntax.nodes import And, Node, Not, Or, Term, depth
 from ..syntax.parser import ParseError, parse
 from ..syntax.tokens import TokenizeError
+from .exact import meaning
 from .normalize import normalize
 
 # Polarity for each (negated, certain) combination. Written as a table because the four
@@ -56,6 +57,8 @@ def extract_from_tree(node: Node) -> list[Keyword]:
     weaker claim is the right way round for a tool whose output people act on, and
     `tests/unit/test_extract.py` property-tests exactly this against a brute-force
     truth-table oracle over generated expressions.
+
+    `extract` then settles the difference exactly, up to twenty keywords (`exact.py`).
     """
     found: list[Keyword] = []
     _visit(node, negated=False, certain=True, out=found)
@@ -102,12 +105,23 @@ def extract(expression: str) -> Extraction:
     except (ParseError, TokenizeError) as exc:
         return Extraction(expression=expression, error=str(exc), source="parser")
 
+    keywords = extract_from_tree(tree)
+    found = meaning(tree)
+    if found:
+        for keyword in keywords:
+            if keyword.key in found.required:
+                keyword.polarity = Polarity.REQUIRED
+            elif keyword.key in found.excluded:
+                keyword.polarity = Polarity.EXCLUDED
     return Extraction(
         expression=expression,
-        keywords=extract_from_tree(tree),
+        keywords=keywords,
         tree=str(tree),
         depth=depth(tree),
         source="parser",
+        can_match=found.can_match if found else None,
+        matches_everything=found.matches_everything if found else None,
+        no_effect=[show_key(key) for key in found.no_effect] if found else [],
     )
 
 

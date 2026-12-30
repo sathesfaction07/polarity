@@ -140,17 +140,16 @@ class TestAgainstTheTruthTable:
                     "but the truth table says it varies"
                 )
 
-    def test_the_rule_is_conservative_not_exact(self):
+    def test_what_the_shape_understates_is_settled_exactly(self):
         """
-        A documented limitation, pinned so it is a known property rather than a surprise.
-
         `(a AND b) OR a` is satisfied only when `a` is present, so `a` is genuinely
-        required. The structural rule sees an OR and reports OPTIONAL. Under-claiming is
-        the safe direction for output that people act on.
+        required. The shape alone shows an OR and says OPTIONAL. `exact.py` settles it.
         """
         verdicts, _ = truth_table(parse("(a AND b) OR a"))
         assert verdicts["a"] == "REQUIRED"
-        assert polarities("(a AND b) OR a")["a"] is Polarity.OPTIONAL
+        found = {k.surface: k.polarity for k in extract_from_tree(parse("(a AND b) OR a"))}
+        assert found["a"] is Polarity.OPTIONAL
+        assert polarities("(a AND b) OR a")["a"] is Polarity.REQUIRED
 
 
 class TestExtractionShape:

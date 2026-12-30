@@ -182,7 +182,7 @@ class TestExtractCommand:
         path.write_text("id,expression\nR-1,a AND b\nR-2,knife AND NOT knife\n", encoding="utf-8")
         result = runner.invoke(main, ["extract", "-i", str(path), "-o", str(tmp_path / "out")])
         assert result.exit_code == 1
-        assert "CONTRADICTORY" in result.output
+        assert "NEVER MATCHES" in result.output
 
     def test_ok_only_trims_the_csv_but_not_the_report(self, runner, tmp_path):
         path = tmp_path / "rules.csv"
@@ -305,4 +305,4 @@ class TestCliSurface:
         assert "errors          0" in result.output
         # E-9 is deliberately self-contradictory, so a non-zero exit is expected.
         assert result.exit_code == 1
-        assert "contradictory   1" in result.output
+        assert "never match     1" in result.output

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -16,15 +17,13 @@ class Settings(BaseSettings):
 
     model_config = SettingsConfigDict(env_prefix="KE_", env_file=".env", extra="ignore")
 
-    provider: str = "parser"
+    provider: Literal["parser", "bedrock", "gemini"] = "parser"
 
     aws_region: str = "us-east-1"
-    bedrock_model: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    bedrock_model: str = "us.anthropic.claude-haiku-5-5"
 
-    gcp_project: str = ""
-    gcp_location: str = "us-central1"
-    gemini_model: str = "gemini-1.5-flash"
+    gemini_model: str = "gemini-3.1-flash-lite"
 
     output_dir: Path = Path("output")
-    output_format: str = "csv"
-    log_level: str = "INFO"
+    output_format: Literal["csv", "json", "excel"] = "csv"
+    log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"

@@ -1,8 +1,8 @@
 # Polarity
 
-Parses classification expressions into an AST and reports, for each keyword, what its presence actually means for the rule — required, optional, excluded, or conditional. Also diffs two versions of an expression and names the changes that a keyword-list comparison cannot see.
+Parses classification expressions into an AST and reports, for each keyword, what its presence actually means for the rule — required, optional, excluded, or conditional. Also compares two versions of an expression, says whether they match different items, and gives an example of an item that changes.
 
-Runs with no credentials. AWS Bedrock or Google Vertex can be enabled for expressions the grammar rejects.
+Runs with no credentials. Google Gemini or Claude on Bedrock can be enabled for expressions the grammar rejects.
 
 ---
 
@@ -40,7 +40,9 @@ expression -> tokenize -> parse -> AST -> walk -> keywords with polarity
 
 **Walk** carries two flags down the tree: whether an odd number of `NOT`s is above this node, and whether reaching it is unavoidable. The combination gives four polarities.
 
-**Diff** compares polarity *sets* per keyword, so a flip is one change with a note explaining why the direction matters, and a keyword that is both required and excluded is reported as a contradiction.
+**Work it out** (`exact.py`). Up to 20 keywords, every combination of them is checked, in a few hundredths of a second. That settles what the shape alone understates: which keywords are really required or excluded, which have no effect, and whether the rule can match anything.
+
+**Diff** compares polarity *sets* per keyword, so a flip is one change with a note explaining why the direction matters. Then it compares what the two versions match, and shows the simplest item that is treated differently.
 
 ---
 
@@ -52,6 +54,8 @@ expression -> tokenize -> parse -> AST -> walk -> keywords with polarity
 | `optional` | one of several alternatives | `a` in `a OR b` |
 | `excluded` | the rule cannot match with it | `a` in `NOT a` |
 | `conditional` | negated, but only as part of a combination | `a` in `NOT (a AND b)` |
+
+Extra lines say when a keyword has no effect, when the rule matches everything, and when it can never match.
 
 `conditional` is the one that looks like over-engineering and is not. By De Morgan:
 
@@ -105,7 +109,11 @@ An item containing `a` but not `b` still satisfies `NOT (a AND b)`. Calling `a` 
 │                 And acts as AND unless negated  ─┐  De Morgan           │
 │                 Or  acts as AND when   negated  ─┘                      │
 │               (negated, certain) -> one of four polarities              │
-│               sound, not exact: never claims a strong polarity wrongly  │
+│               sound: never claims a strong polarity wrongly             │
+│                                                                         │
+│  exact.py     all combinations of up to 20 keywords, as bits of one int │
+│               settles the polarities; can it match; what has no effect; │
+│               do two versions mean the same, with an example            │
 │                                                                         │
 │  normalize.py NFKC + casefold + whitespace collapse                     │
 │               surface form kept separately, so a cosmetic retype can    │
@@ -124,7 +132,7 @@ An item containing `a` but not `b` still satisfies `NOT (a AND b)`. Calling `a` 
 │  rules.py   the parser,     │   │  load_expressions: CSV/JSON, or a bare  │
 │             always available│   │    list of strings                      │
 │                             │   │  write_results(results, dir, fmt,       │
-│  llm.py     Bedrock, Vertex │   │    *, emit=None)                        │
+│  llm.py     Bedrock, Gemini │   │    *, emit=None)                        │
 │             DELIBERATELY    │   │    complete set always reaches the      │
 │             NARROW: only    │   │    JSON report; emit narrows only the   │
 │             for input the   │   │    tabular output                       │
@@ -144,6 +152,7 @@ bash setup.sh                 # asserts the polarity rule against a truth table
 bash setup.sh --bedrock       # + boto3
 bash setup.sh --all
 source .venv/bin/activate
+# Windows: python -m venv .venv, .venv\Scripts\activate, pip install -e ".[dev]"
 
 # What can this machine use, and what does the grammar accept?
 polarity doctor
@@ -181,9 +190,12 @@ And the diff:
 ```
   polarity_flipped butter knife  excluded -> required
                    was forbidden, is now mandatory
+
+now matches       an item with knife, butter knife
+no longer matches an item with knife and without butter knife
 ```
 
-One change, not a removal plus an addition.
+One change, not a removal plus an addition, and what it does to real items.
 
 ---
 
@@ -196,15 +208,17 @@ One change, not a removal plus an addition.
 | `-i, --input` | CSV or JSON file instead of a single expression |
 | `-o, --output` | Results directory. Default `output/` |
 | `-f, --format` | `csv`, `json`, `excel` |
-| `--provider` | `parser` (default), `bedrock`, `vertex` |
+| `--provider` | `parser` (default), `gemini`, `bedrock`. The model is only asked about a rule the parser cannot read |
 | `--tree` | Show the parsed tree for each row |
 | `--ok-only` | Trim the tabular output. The report keeps everything |
 
-Exits non-zero if anything failed to parse **or is self-contradictory**, so a pre-commit hook or pipeline step can gate on rule health rather than only on syntax.
+Exits non-zero if anything failed to parse **or can never match**, so a pre-commit hook or pipeline step can gate on rule health rather than only on syntax.
 
 ### `diff BEFORE AFTER`
 
-Reports `added`, `removed`, `polarity_flipped` and `cosmetic` changes, plus `regrouped` when the keywords and polarities are identical but the structure differs. Exits non-zero if anything changed, so it works as a review gate.
+Reports `added`, `removed`, `polarity_flipped` and `cosmetic` changes, plus `regrouped` when the keywords and polarities are identical but the structure differs. Then an example of an item that now matches, and of one that no longer does.
+
+Exits 0 when both versions mean the same, however differently they are written, 1 when they don't, and 2 when one cannot be read. With more than 20 keywords the meaning is not known, and it exits 1.
 
 ### `doctor`
 
@@ -215,7 +229,7 @@ Provider availability with install commands, the grammar and its precedence, all
 ## Testing
 
 ```bash
-pytest                      # 988 tests, ~0.6s
+pytest                      # 1434 tests, ~7s
 pytest tests/unit -v
 pytest tests/integration -v
 pytest --cov=key_extract --cov-report=term-missing
@@ -223,21 +237,19 @@ pytest --cov=key_extract --cov-report=term-missing
 
 800 of those tests are generated. `tests/conftest.py` contains a brute-force oracle: it enumerates all 2^n keyword-presence combinations, keeps the satisfying ones, and asks of each keyword whether it appears in all of them, none of them, or some. That is the ground truth the linear-time structural rule is checked against, over 800 randomly generated expressions.
 
-The property asserted is **soundness**: a `required` label must mean every satisfying assignment contains the keyword, and `excluded` that none does. The rule is allowed to be weaker than the truth, never to contradict it. Measured on generated input, it is weaker about 16% of the time and wrong 0% of the time.
+The property asserted is **soundness**: a `required` label must mean every satisfying assignment contains the keyword, and `excluded` that none does. Read from the shape alone, the rule is weaker than the truth about 16% of the time and wrong 0% of the time. `test_found_by_reading.py` checks the settled answer, on other random rules: there it must equal the truth table, and so must the comparison of two rules.
 
-Unsatisfiable expressions are skipped, since no claim about any keyword is meaningful there — that is what the 43 skips are.
+Expressions that can never match are skipped in the first set, since no claim about any keyword is meaningful there — that is what the 43 skips are.
 
 ---
 
 ## Configuration
 
 ```bash
-KE_PROVIDER=parser            # parser | bedrock | vertex
+KE_PROVIDER=parser            # parser | gemini | bedrock
 KE_AWS_REGION=us-east-1
-KE_BEDROCK_MODEL=us.anthropic.claude-haiku-4-5-20251001-v1:0
-KE_GCP_PROJECT=
-KE_GCP_LOCATION=us-central1
-KE_GEMINI_MODEL=gemini-1.5-flash
+KE_BEDROCK_MODEL=us.anthropic.claude-haiku-5-5
+KE_GEMINI_MODEL=gemini-3.1-flash-lite     # needs GOOGLE_API_KEY
 KE_OUTPUT_DIR=output
 KE_OUTPUT_FORMAT=csv
 ```
@@ -254,7 +266,7 @@ The fix was to carry a second flag — whether reaching this node is unavoidable
 
 I also got the diagnosis wrong on the first attempt, which is worth recording. I predicted the parity failure would show at a particular point for a particular reason, wrote it out, and the trace disagreed. Verifying instead of reasoning is what found the real shape of it — and that happened twice more in this project.
 
-**The structural rule is sound rather than exact, and I chose that deliberately.** `(a AND b) OR a` is satisfied only when `a` is present, so `a` is genuinely required; the rule sees an OR and says `optional`. Being *weaker* than the truth is the safe direction for output people act on, and the alternative is a satisfiability check that is exponential in the number of keywords. There is a test that pins this specific under-claim so it is a known property rather than a lurking surprise.
+**I called the exact answer too expensive, and it isn't.** `(a AND b) OR a` is satisfied only when `a` is present, so `a` is genuinely required; the shape shows an OR and says `optional`. An exact check is exponential in the number of keywords, so I settled for the weaker answer. But a rule has few keywords, and with each combination as one bit of a large number, 20 of them take about 0.01 seconds. The weaker answer also made the comparison say things that were untrue, such as "no longer mandatory" about a keyword that still was. Above 20 keywords the shape is all there is, and the output says so.
 
 **A feature I suspected was dead code turned out to be hiding a bug.** `structural_only` fires when keywords and polarities match but the trees differ. Nothing I wrote by hand triggered it, so rather than ship code I could not exercise I searched generated expressions for a case. It found four — and every one was wrong. `(c AND NOT (b OR c))` and `(b AND NOT (b OR c))` were reported as having no keyword changes, despite requiring different terms.
 
@@ -266,13 +278,13 @@ The general lesson: **an unreachable branch is worth investigating rather than d
 
 **Surface forms are kept alongside normalised ones.** Normalising in place would be simpler and would destroy the ability to report `'Blade' -> 'blade'` as cosmetic rather than as a change in meaning. `casefold` rather than `lower` because the German ß maps to `ss` and `STRASSE` should match `Straße`. NFKC rather than NFKD because accents are meaningful — `coûteau` and `couteau` are different words and must not merge.
 
-**The LLM path is narrow on purpose, and I want to be honest about why.** Four sibling projects already have a local-plus-hosted-model backend, so that pattern is not the novelty here. Once an expression parses, extraction is exact — there is no judgement left for a model to contribute. The hosted path exists for input the grammar rejects: a dialect with an operator this parser does not know, or syntax mangled by a round trip through a spreadsheet. Its output is labelled `interpreted, not parsed`, and a response with an unrecognised polarity label is discarded whole rather than coerced, because coercing turns a model's confusion into a confident wrong answer.
+**The LLM path is narrow on purpose, and I want to be honest about why.** Four sibling projects already have a local-plus-hosted-model backend, so that pattern is not the novelty here. Once an expression parses, extraction is exact — there is no judgement left for a model to contribute. The hosted path exists for input the grammar rejects: a dialect with an operator this parser does not know, or syntax mangled by a round trip through a spreadsheet. It has not been tried on real broken rules, so nothing is claimed about how well it reads them. Its output is labelled `interpreted, not parsed`, a keyword that isn't in the rule makes the whole response invalid, and a response with an unrecognised polarity label is discarded whole rather than coerced, because coercing turns a model's confusion into a confident wrong answer.
 
 **No GUI, which is a deliberate departure from the project brief.** The tool this replaces was a desktop application. A GUI here would be a large untestable surface, and the sibling projects already carry a known gap for 340 lines of untested extension JavaScript — repeating that would be a choice, not an oversight. The library and CLI carry the whole capability, `extract` and `diff` both exit non-zero on a problem so they compose into hooks and pipelines, and that is more useful for the actual job than a window.
 
 **Implicit AND is supported and it is a compromise.** Real expressions get pasted from search bars where adjacency means AND, so `knife blade` parses as a conjunction. The cost is that a typo like `knife AN blade` becomes three keywords silently ANDed rather than a syntax error. Rejecting adjacency would catch that and break a large fraction of real input. The grammar prints in `doctor` so the rule is at least discoverable.
 
-**Order within a connective is not normalised.** `a OR b` and `b OR a` are the same rule, and the diff reports them as re-grouped rather than identical. Sorting operands would fix it and would also destroy source order in the output, which is what makes a report line up with the expression someone is reading. Reporting a harmless difference seemed better than scrambling every report to avoid it.
+**Order within a connective is kept.** `a OR b` and `b OR a` are shown as re-grouped, so that a report lines up with the expression someone is reading. The line below says that they mean the same, and the exit code is 0.
 
 ---
 
@@ -284,7 +296,27 @@ The general lesson: **an unreachable branch is worth investigating rather than d
 | Parsing | hand-written tokenizer and recursive-descent parser, no dependency |
 | Models + config | Pydantic, Pydantic Settings |
 | CLI | Click |
-| LLM | boto3 (Bedrock), google-cloud-aiplatform (Vertex), both optional |
+| LLM | google-genai (Gemini), boto3 (Bedrock), both optional |
 | Output | stdlib csv/json, openpyxl |
 | Tests | pytest, a brute-force truth-table oracle, Click's CliRunner |
 | Lint | ruff |
+
+---
+
+## Found later, by using it
+
+Every test passed while these were true:
+
+| what was wrong | now |
+|:--|:--|
+| With `--provider bedrock`, every rule was sent to the paid model, and the exact parser was the fallback | The parser first, the model only for a rule it cannot read |
+| `knife` and `knife*` counted as the same keyword, so that change was shown as "same keywords" | Two keywords |
+| `knife&&blade` without spaces was one keyword. So were `-butter` from a search bar, and each half of a phrase in Word's curly quotes | Read as they were meant |
+| `XOR`, `NEAR/5`, a comma or `kn*fe` became keywords that no item contains, so the rule quietly matched nothing | An error that says what to write |
+| A rule that can never match was only found when one single keyword contradicted itself | Always found, up to 20 keywords |
+| The comparison said "no longer mandatory" about a keyword that still was | Worked out exactly |
+| Reordering or rewriting a rule without changing it failed the review gate | Passes |
+| The `id` of a rule was in none of the output files, and rows without a rule were dropped without a word | Both reported |
+| 1,000 nested brackets crashed it | An error |
+
+**Limits.** Keywords are treated as independent, except that `titanium` implies `tit*`. It does not know that a text with "butter knife" also contains knife, so `"butter knife" AND NOT knife` is not reported as impossible. It compares rules with each other and doesn't run them on a catalogue.

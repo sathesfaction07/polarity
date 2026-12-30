@@ -3,6 +3,8 @@ from __future__ import annotations
 from .nodes import And, Node, Not, Or, Term
 from .tokens import Token, TokenKind, tokenize
 
+MAX_DEPTH = 100
+
 
 class ParseError(ValueError):
     """
@@ -43,6 +45,7 @@ class Parser:
         self.expression = expression
         self.tokens = tokenize(expression)
         self.index = 0
+        self.level = 0
 
     # -- token access -----------------------------------------------------------
 
@@ -109,6 +112,18 @@ class Parser:
         return And(_flatten(And, operands))
 
     def parse_not(self) -> Node:
+        # Every bracket and every NOT passes through here, so this is where depth is counted.
+        if self.level >= MAX_DEPTH:
+            raise ParseError(
+                f"nested more than {MAX_DEPTH} levels deep", self.expression, self.peek().position
+            )
+        self.level += 1
+        try:
+            return self._parse_not()
+        finally:
+            self.level -= 1
+
+    def _parse_not(self) -> Node:
         if self.peek().kind is TokenKind.NOT:
             token = self.advance()
             operand_token = self.peek()

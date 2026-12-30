@@ -4,6 +4,8 @@
 
 Accepted
 
+**Added on 30 December 2026.** The polarity sets are still compared. The verdict no longer rests on them: both versions are worked out over every combination of keywords, so a rewrite that changes nothing passes, and a real change comes with an example item.
+
 ## Context
 
 Comparing two versions of a classification expression has an obvious implementation: extract keywords from each side, put them in sets, report the difference. It loses three things, and I only found the third by chasing what looked like dead code.

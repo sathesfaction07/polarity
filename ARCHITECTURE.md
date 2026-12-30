@@ -75,6 +75,11 @@ Polarity parses classification expressions — boolean rules over keywords — i
 │      SOUND, not exact: never claims REQUIRED/EXCLUDED wrongly, may claim     │
 │      a weaker polarity than the truth. Validated against a truth table.      │
 │                                                                              │
+│  exact.py      settles it: every combination of up to 20 keywords is one     │
+│      bit of a Python int, so AND/OR/NOT are single operations                │
+│      can_match, matches_everything, no_effect                                │
+│      two rules: same_meaning + the simplest item each way                    │
+│                                                                              │
 │  normalize.py  NFKC + casefold + whitespace collapse                         │
 │      casefold not lower(), so STRASSE == Straße                              │
 │      NFKC not NFKD, so coûteau != couteau (accents are meaningful)           │
@@ -97,7 +102,7 @@ Polarity parses classification expressions — boolean rules over keywords — i
 │  rules.py  ParserProvider          │  │    blank rows skipped, missing id     │
 │    always available, the default   │  │      filled from the row number       │
 │                                    │  │                                       │
-│  llm.py    Bedrock / Vertex        │  │  write_results(results, dir, fmt,     │
+│  llm.py    Bedrock / Gemini        │  │  write_results(results, dir, fmt,     │
 │    DELIBERATELY NARROW: only for   │  │                *, emit=None)          │
 │    input the grammar rejects       │  │    complete set ALWAYS reaches the    │
 │    tree marked "interpreted,       │  │      JSON report                      │
@@ -119,8 +124,8 @@ Three commands. Entry point `polarity`.
 
 | Command | Purpose |
 |:--|:--|
-| `extract [EXPRESSION]` | One expression, or a file with `-i`. Prints polarity per keyword, colour-coded. Exits 1 on a parse error **or a contradiction** |
-| `diff BEFORE AFTER` | Named changes with severity notes. Exits 1 if anything changed |
+| `extract [EXPRESSION]` | One expression, or a file with `-i`. Prints polarity per keyword, colour-coded. Exits 1 on a parse error **or a rule that can never match** |
+| `diff BEFORE AFTER` | Named changes with severity notes. Exits 0 when both mean the same, 1 when not, 2 when one cannot be read |
 | `doctor` | Providers, grammar, all four polarities, and the De Morgan rule |
 
 Both working commands exit non-zero on a problem, so they compose into pre-commit hooks and pipeline steps. Gating on *contradictions* and not only on syntax is the part that makes this useful in CI: a rule that parses fine and can never match is invisible to a syntax check.
@@ -173,7 +178,7 @@ See Comparing Two Versions below and ADR-002.
 
 **`ParserProvider`** is the default and is not a fallback for something better. Once an expression parses, extraction is exact — there is no judgement left for a model to contribute.
 
-**`BedrockProvider` / `VertexProvider`** are deliberately narrow. Four sibling projects already have a local-plus-hosted-model backend, so that pattern is not the contribution here. The hosted path exists for input the grammar rejects: a dialect with an unknown operator, or syntax mangled by a round trip through a spreadsheet.
+**`BedrockProvider` / `GeminiProvider`** are deliberately narrow. Four sibling projects already have a local-plus-hosted-model backend, so that pattern is not the contribution here. The hosted path exists for input the grammar rejects: a dialect with an unknown operator, or syntax mangled by a round trip through a spreadsheet.
 
 Three safeguards on that path:
 
@@ -233,9 +238,9 @@ Four polarities result, and `CONDITIONAL` names precisely the case parity got ba
 
 The rule never claims `REQUIRED` unless every satisfying assignment contains the keyword, nor `EXCLUDED` unless none does — but redundancy defeats it in the safe direction. `(a AND b) OR a` is satisfied only when `a` is present, so `a` is genuinely required; the rule sees an OR and reports `OPTIONAL`.
 
-Exactness needs a satisfiability check, exponential in the number of distinct keywords. Under-claiming is the right direction for output people act on. `test_the_rule_is_conservative_not_exact` pins this specific case so it is a known property rather than a lurking surprise.
+`core/exact.py` then settles the difference by checking every combination, which is exponential in the number of distinct keywords and still takes about 0.01 seconds for 20. Above that the labels come from the shape alone, and the output says so.
 
-Measured against the oracle: **0 soundness violations** across 3,801 satisfiable expressions and 12,997 keyword claims; strictly weaker than the truth about **16%** of the time.
+The shape alone, measured against the oracle: **0 soundness violations** across 3,801 satisfiable expressions and 12,997 keyword claims; strictly weaker than the truth about **16%** of the time.
 
 ---
 
@@ -268,8 +273,9 @@ The lesson worth keeping: **an unreachable branch is worth probing before deleti
 
 ### Limitations
 
-- Order within a connective is not normalised, so `a OR b` versus `b OR a` reports as re-grouped. Sorting operands would fix it and destroy source order in the output, which is what makes a report line up with the expression being read
-- Contradiction detection is structural, so a rule contradictory through a longer chain — `a AND (NOT a OR b) AND NOT b` — is not caught
+- Order within a connective is kept, so `a OR b` versus `b OR a` is shown as re-grouped, with "same meaning" and exit code 0
+- Above 20 distinct keywords, whether a rule can match and whether two rules mean the same is not known
+- Keywords are independent, except that a word implies the wildcard it starts with
 - Cosmetic detection inherits whatever `normalize` folds, so a homoglyph substitution (Cyrillic `а` for Latin `a`) reads as a genuine add plus remove. Catching that needs a confusables table
 
 ---
@@ -294,12 +300,12 @@ The lesson worth keeping: **an unreachable branch is worth probing before deleti
                      Term(blade)           (no, no)   -> OPTIONAL
                    Not -> negated=True, certain unchanged
                      Term("butter knife")  (yes, yes) -> EXCLUDED
-8.    contradictions: no keyword holds both REQUIRED and EXCLUDED -> []
+8.    exact: it can match, and every keyword has an effect
 9.  per-row line printed: `R-1  ok  d3 1req 2opt 1exc`
 10. write_results(results, out/, "csv")   <- complete set, no emit
       out/keywords.csv      one row per expression, keywords + polarities
       out/full_report.json  summary {total, ok, errors, contradictions} + all rows
-11. exit 1 if any row failed to parse or is contradictory
+11. exit 1 if any row failed to parse or can never match
 ```
 
 Observed on the shipped sample file:
@@ -307,11 +313,11 @@ Observed on the shipped sample file:
 ```
 E-4     ok      d3 2exc            NOT (knife OR blade)
 E-5     ok      d3 2con            NOT (knife AND blade)
-E-9     ok      d3 1req 1exc  CONTRADICTORY
+E-9     ok      d3 1req 1exc  NEVER MATCHES
 total           10
 parsed          10
 errors          0
-contradictory   1
+never match     1
 ```
 
 E-4 and E-5 differing is the De Morgan distinction working end to end; the parity implementation printed them identically.
@@ -326,14 +332,12 @@ E-4 and E-5 differing is the De Morgan distinction working end to end; the parit
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="KE_", env_file=".env", extra="ignore")
 
-    provider: str = "parser"
+    provider: Literal["parser", "bedrock", "gemini"] = "parser"
 
     aws_region: str = "us-east-1"
-    bedrock_model: str = "us.anthropic.claude-haiku-4-5-20251001-v1:0"
+    bedrock_model: str = "us.anthropic.claude-haiku-5-5"
 
-    gcp_project: str = ""
-    gcp_location: str = "us-central1"
-    gemini_model: str = "gemini-1.5-flash"
+    gemini_model: str = "gemini-3.1-flash-lite"
 
     output_dir: Path = Path("output")
     output_format: str = "csv"
@@ -364,7 +368,7 @@ polarity extract -i rules.csv -o out/ --format excel --ok-only
 ## Testing
 
 ```bash
-pytest                          # 988 tests, 43 skipped, ~0.6s
+pytest                          # 1434 tests, 43 skipped, ~7s
 pytest tests/unit -v
 pytest tests/integration -v
 pytest --cov=key_extract --cov-report=term-missing
@@ -383,4 +387,4 @@ pytest --cov=key_extract --cov-report=term-missing
 
 The repo's own sample data is covered by both a test and a CI step, so editing it and breaking it fails the build rather than somebody's first run.
 
-Not covered: real Bedrock and Vertex calls. Prompt construction, JSON extraction, polarity validation and `None`-on-failure are unit-tested with a stubbed completion; the network path is not exercised.
+Not covered: real Bedrock and Gemini calls. Prompt construction, JSON extraction, polarity validation and `None`-on-failure are unit-tested with a stubbed completion; the network path is not exercised.

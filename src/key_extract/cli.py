@@ -5,6 +5,7 @@ import sys
 from pathlib import Path
 
 import click
+from pydantic import ValidationError
 
 from . import __version__
 from .config import Settings
@@ -12,7 +13,7 @@ from .core.diff import diff_expressions
 from .core.extract import extract as parser_extract
 from .io import load_expressions, write_results
 from .models import ChangeKind, Extraction, Polarity
-from .providers import availability, get_provider
+from .providers import Provider, availability, get_provider
 
 _POLARITY_COLOUR = {
     Polarity.REQUIRED: "green",
@@ -43,19 +44,28 @@ def _settings(**overrides) -> Settings:
     return Settings(**{k: v for k, v in overrides.items() if v is not None})
 
 
-def _run(expression: str, settings: Settings) -> Extraction:
+def _run(expression: str, provider: Provider) -> Extraction:
     """
-    Extract with the configured provider, falling back to the parser.
+    Read the rule with the parser, and ask the model only about one it cannot read.
 
-    The fallback is one-directional on purpose: a provider that cannot interpret an
-    expression yields to the parser's error, which names a column. A model's guess about
-    why something failed to parse is less useful than the position of the problem.
+    The parser's answer is exact and free, so a model has nothing to add to it. (This used to
+    be the other way round: every rule went to the model first.) When the model cannot help
+    either, the parser's error stands, because it names a column.
     """
-    provider = get_provider(settings.provider, settings)
-    result = provider.extract(expression)
-    if result is None:
-        return parser_extract(expression)
-    return result
+    result = parser_extract(expression)
+    if result.ok or provider.name == "parser":
+        return result
+    return provider.extract(expression) or result
+
+
+class _OneLineErrors(click.Group):
+    def invoke(self, ctx: click.Context):
+        try:
+            return super().invoke(ctx)
+        except ValidationError as error:
+            first = error.errors()[0]
+            name = f"KE_{str(first['loc'][0]).upper()}"
+            raise click.ClickException(f"{name}: {first['msg']}") from error
 
 
 def _installed_version() -> str:
@@ -69,7 +79,7 @@ def _installed_version() -> str:
         return __version__
 
 
-@click.group()
+@click.group(cls=_OneLineErrors)
 @click.version_option(version=_installed_version())
 def main() -> None:
     """Parse classification expressions and extract keywords with their polarity."""
@@ -80,7 +90,7 @@ def main() -> None:
 @click.option("--input", "-i", "input_path", type=click.Path(exists=True, path_type=Path))
 @click.option("--output", "-o", type=click.Path(path_type=Path))
 @click.option("--format", "-f", "fmt", type=click.Choice(["csv", "json", "excel"]))
-@click.option("--provider", type=click.Choice(["parser", "bedrock", "vertex"]))
+@click.option("--provider", type=click.Choice(["parser", "bedrock", "gemini"]))
 @click.option("--tree", is_flag=True, help="Show the parsed tree.")
 @click.option("--ok-only", is_flag=True, help="Emit only parsed rows. The report keeps all.")
 @click.option("--log-level", type=click.Choice(["DEBUG", "INFO", "WARNING", "ERROR"]))
@@ -111,33 +121,38 @@ def extract(
         raise click.UsageError("give an EXPRESSION or --input, not both")
 
     try:
+        reader = get_provider(settings.provider, settings)
         if expression:
-            result = _run(expression, settings)
+            result = _run(expression, reader)
             _print_one(result, show_tree=True)
-            if not result.ok or result.contradictions:
+            if not result.ok or result.impossible:
                 sys.exit(1)
             return
 
-        pairs = load_expressions(input_path)  # type: ignore[arg-type]
+        skipped: list[str] = []
+        pairs = load_expressions(input_path, skipped)  # type: ignore[arg-type]
     except (OSError, ValueError) as exc:
         raise click.ClickException(str(exc)) from exc
 
     if not pairs:
         raise click.ClickException(f"no expressions found in {input_path}")
 
-    results = [_run(text, settings) for _, text in pairs]
+    if skipped:
+        click.echo(f"skipped, no expression: {', '.join(skipped[:20])}", err=True)
 
+    results = [_run(text, reader) for _, text in pairs]
     for (identifier, _), result in zip(pairs, results, strict=True):
+        result.id = identifier
         _print_row(identifier, result, show_tree=tree)
 
     click.echo("")
     ok = sum(1 for result in results if result.ok)
     bad = len(results) - ok
-    contradictory = sum(1 for result in results if result.contradictions)
+    impossible = sum(1 for result in results if result.impossible)
     click.echo(f"{'total':<16}{len(results)}")
     click.echo(f"{'parsed':<16}{ok}")
     click.echo(f"{'errors':<16}{bad}")
-    click.echo(f"{'contradictory':<16}{contradictory}")
+    click.echo(f"{'never match':<16}{impossible}")
 
     emit = [result for result in results if result.ok] if ok_only else None
     try:
@@ -149,7 +164,7 @@ def extract(
     for path in written:
         click.echo(f"wrote {path}")
 
-    if bad or contradictory:
+    if bad or impossible:
         sys.exit(1)
 
 
@@ -176,6 +191,21 @@ def _print_one(result: Extraction, *, show_tree: bool) -> None:
                 click.style("contradiction  ", fg="red")
                 + f"{keyword} is both required and excluded; the rule cannot match"
             )
+    elif result.impossible:
+        click.echo("")
+        click.echo(click.style("impossible     ", fg="red") + "the rule can never match")
+    if result.matches_everything:
+        click.echo("")
+        click.echo(click.style("pointless      ", fg="yellow") + "the rule matches everything")
+    elif result.no_effect:
+        click.echo("")
+        click.echo(
+            click.style("no effect      ", fg="yellow")
+            + f"{', '.join(result.no_effect)}: the rule does the same without"
+        )
+    if result.can_match is None and result.source == "parser":
+        click.echo("")
+        click.echo("more than 20 keywords, so optional and conditional may understate the truth")
 
 
 def _print_row(identifier: str, result: Extraction, *, show_tree: bool) -> None:
@@ -190,7 +220,9 @@ def _print_row(identifier: str, result: Extraction, *, show_tree: bool) -> None:
         for polarity in Polarity
         if counts[polarity.value]
     )
-    flag = click.style("  CONTRADICTORY", fg="red") if result.contradictions else ""
+    flag = click.style("  NEVER MATCHES", fg="red") if result.impossible else ""
+    if result.matches_everything:
+        flag = click.style("  MATCHES EVERYTHING", fg="yellow")
     click.echo(f"{identifier:<8}ok      d{result.depth} {summary}{flag}")
     if show_tree:
         click.echo(f"{'':<8}        {result.tree}")
@@ -207,11 +239,15 @@ def diff(before: str, after: str, tree: bool) -> None:
     Reports polarity flips as single changes rather than as a removal plus an addition,
     because a keyword moving from excluded to required is the most consequential edit a
     rule can receive and a set difference buries it.
+
+    Exits 1 when the two versions can treat an item differently (or that is not known), 2 when
+    one of them cannot be read, and 0 when they mean the same.
     """
     result = diff_expressions(before, after)
 
     if not result.ok:
-        raise click.ClickException(result.error)
+        click.echo(f"Error: {result.error}", err=True)
+        sys.exit(2)
 
     if tree:
         click.echo(f"{'before':<10}{result.left_tree}")
@@ -241,7 +277,18 @@ def diff(before: str, after: str, tree: bool) -> None:
                 + f"{keyword} is both required and excluded in the {side} expression"
             )
 
-    if result.changes or result.structural_only:
+    if not result.unchanged:
+        click.echo("")
+    if result.same_meaning and not result.unchanged:
+        click.echo("same meaning: both versions match exactly the same items")
+    if result.newly_matches:
+        click.echo(f"now matches       an item {result.newly_matches}")
+    if result.no_longer_matches:
+        click.echo(f"no longer matches an item {result.no_longer_matches}")
+    if result.same_meaning is None:
+        click.echo("more than 20 keywords, so whether the meaning changed is not known")
+
+    if not result.unchanged and not result.same_meaning:
         sys.exit(1)
 
 
@@ -250,7 +297,7 @@ def doctor() -> None:
     """Report which providers this machine can use, and what the grammar accepts."""
     settings = Settings()
 
-    click.echo("providers")
+    click.echo("providers (a model is only asked about a rule the parser cannot read)")
     for name, (ready, reason) in sorted(availability().items()):
         if ready:
             click.echo(f"  {name:<10}" + click.style("available", fg="green"))
@@ -261,7 +308,7 @@ def doctor() -> None:
     click.echo("grammar, loosest precedence first")
     click.echo("  OR         a OR b, a || b")
     click.echo("  AND        a AND b, a && b, and adjacent terms (implicit AND)")
-    click.echo("  NOT        NOT a, !a")
+    click.echo("  NOT        NOT a, !a, -a")
     click.echo('  atom       knife, "butter knife", category:kitchen, tit*, ( ... )')
 
     click.echo("")

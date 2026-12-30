@@ -2,13 +2,13 @@ from __future__ import annotations
 
 from ..config import Settings
 from .base import Provider
-from .llm import BedrockProvider, VertexProvider
+from .llm import BedrockProvider, GeminiProvider
 from .rules import ParserProvider
 
 PROVIDERS: dict[str, type[Provider]] = {
     "parser": ParserProvider,
     "bedrock": BedrockProvider,
-    "vertex": VertexProvider,
+    "gemini": GeminiProvider,
 }
 
 
@@ -31,8 +31,8 @@ def get_provider(name: str, settings: Settings | None = None) -> Provider:
 
     if cls is BedrockProvider:
         return BedrockProvider(config.aws_region, config.bedrock_model)
-    if cls is VertexProvider:
-        return VertexProvider(config.gcp_project, config.gcp_location, config.gemini_model)
+    if cls is GeminiProvider:
+        return GeminiProvider(config.gemini_model)
     return ParserProvider()
 
 
@@ -46,7 +46,7 @@ __all__ = [
     "BedrockProvider",
     "ParserProvider",
     "Provider",
-    "VertexProvider",
+    "GeminiProvider",
     "availability",
     "get_provider",
 ]

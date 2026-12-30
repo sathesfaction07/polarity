@@ -11,7 +11,7 @@ from key_extract.models import (
     as_row,
 )
 from key_extract.providers import PROVIDERS, availability, get_provider
-from key_extract.providers.llm import BedrockProvider, VertexProvider, _extract_json
+from key_extract.providers.llm import BedrockProvider, GeminiProvider, _extract_json
 from key_extract.providers.rules import ParserProvider
 
 
@@ -188,7 +188,7 @@ class TestProviderRegistry:
     def test_llm_providers_declare_their_names_without_their_sdks(self):
         """`doctor` must work on a machine with neither SDK installed."""
         assert BedrockProvider.name == "bedrock"
-        assert VertexProvider.name == "vertex"
+        assert GeminiProvider.name == "gemini"
 
 
 class TestLLMJsonHandling:

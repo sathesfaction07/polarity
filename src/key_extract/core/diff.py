@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from ..models import Change, ChangeKind, Diff, Extraction, Polarity
+from ..models import Change, ChangeKind, Diff, Extraction, Keyword, Polarity, show_key
+from ..syntax.parser import parse
+from .exact import space_for
 from .extract import extract
 from .normalize import is_cosmetic_change
 
@@ -102,6 +104,7 @@ def diff_expressions(left: str, right: str) -> Diff:
             )
 
     structural_only = not changes and left_result.tree != right_result.tree
+    same_meaning, newly, lost = _compare_meaning(left, right)
 
     return Diff(
         left=left,
@@ -110,14 +113,40 @@ def diff_expressions(left: str, right: str) -> Diff:
         left_tree=left_result.tree,
         right_tree=right_result.tree,
         structural_only=structural_only,
+        same_meaning=same_meaning,
+        newly_matches=newly,
+        no_longer_matches=lost,
         left_contradictions=left_result.contradictions,
         right_contradictions=right_result.contradictions,
     )
 
 
+def _compare_meaning(left: str, right: str) -> tuple[bool | None, str, str]:
+    """Whether both rules treat every item alike and, if not, an example in each direction."""
+    before, after = parse(left), parse(right)
+    space = space_for(before, after)
+    if space is None:
+        return None, "", ""
+    old, new = space.matches(before), space.matches(after)
+
+    def show(table: int) -> str:
+        found = space.example(table)
+        if found is None:
+            return ""
+        present, without = found
+        text = "with " + ", ".join(map(show_key, present)) if present else "with none of them"
+        return text + (" and without " + ", ".join(map(show_key, without)) if without else "")
+
+    return old == new, show(new & ~old), show(old & ~new)
+
+
 def _surfaces(result: Extraction) -> dict[tuple[str, str], str]:
     """First surface form seen for each identity, for display."""
-    return {key: occurrences[0].surface for key, occurrences in result.grouped().items()}
+    return {key: _plain(occurrences[0]) for key, occurrences in result.grouped().items()}
+
+
+def _plain(keyword: Keyword) -> str:
+    return keyword.surface + "*" * keyword.wildcard
 
 
 def _render(polarities: frozenset[Polarity]) -> str:

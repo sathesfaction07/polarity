@@ -8,20 +8,20 @@ warn() { echo -e "${YELLOW}warn${NC} $1"; }
 fail() { echo -e "${RED}fail${NC} $1"; exit 1; }
 
 WITH_BEDROCK=0
-WITH_VERTEX=0
+WITH_GEMINI=0
 WITH_EXCEL=0
 for arg in "$@"; do
     case "$arg" in
         --bedrock) WITH_BEDROCK=1 ;;
-        --vertex)  WITH_VERTEX=1 ;;
+        --gemini)  WITH_GEMINI=1 ;;
         --excel)   WITH_EXCEL=1 ;;
-        --all)     WITH_BEDROCK=1; WITH_VERTEX=1; WITH_EXCEL=1 ;;
+        --all)     WITH_BEDROCK=1; WITH_GEMINI=1; WITH_EXCEL=1 ;;
         -h|--help)
             cat <<'USAGE'
 Usage: bash setup.sh [options]
 
   --bedrock   also install boto3, for the AWS Bedrock provider
-  --vertex    also install google-cloud-aiplatform, for the Vertex provider
+  --gemini    also install google-genai, for the Gemini provider
   --excel     also install openpyxl, for .xlsx output
   --all       everything
   -h          this message
@@ -58,7 +58,7 @@ ok ".venv ready"
 
 EXTRAS="dev"
 [ "$WITH_BEDROCK" = "1" ] && EXTRAS="$EXTRAS,bedrock"
-[ "$WITH_VERTEX" = "1" ] && EXTRAS="$EXTRAS,vertex"
+[ "$WITH_GEMINI" = "1" ] && EXTRAS="$EXTRAS,gemini"
 [ "$WITH_EXCEL" = "1" ] && EXTRAS="$EXTRAS,excel"
 
 info "Installing dependencies [$EXTRAS]"
@@ -68,7 +68,7 @@ ok "dependencies installed"
 
 info "Verifying imports"
 .venv/bin/python - <<'PYCHECK' || fail "core imports failed"
-import click, yaml                                       # noqa: F401
+import click                                             # noqa: F401
 from pydantic_settings import BaseSettings               # noqa: F401
 from key_extract.core.diff import diff_expressions       # noqa: F401
 from key_extract.core.extract import extract             # noqa: F401
@@ -211,7 +211,11 @@ assert diff_expressions("knife", "knife AND NOT knife").right_contradictions == 
 cosmetic = diff_expressions("a AND Blade", "a AND blade")
 assert [c.kind for c in cosmetic.changes] == [ChangeKind.COSMETIC]
 
-print("     flip / regroup-silent / no-collapse / contradiction / cosmetic")
+# 6. the same rule written differently, and an example when it is not the same
+assert diff_expressions("NOT (a OR b)", "NOT a AND NOT b").same_meaning
+assert diff_expressions("knife", "knife*").newly_matches == "with knife* and without knife"
+
+print("     flip / regroup-silent / no-collapse / contradiction / cosmetic / meaning")
 PYCHECK
 ok "diff verified"
 
@@ -256,9 +260,9 @@ if [ "$WITH_BEDROCK" = "1" ]; then
     fi
 fi
 
-if [ "$WITH_VERTEX" = "1" ] && [ -z "${KE_GCP_PROJECT:-}" ]; then
-    warn "KE_GCP_PROJECT is not set, so the vertex provider will report unavailable."
-    warn "  Set it and run: gcloud auth application-default login"
+if [ "$WITH_GEMINI" = "1" ] && [ -z "${GOOGLE_API_KEY:-}" ]; then
+    warn "GOOGLE_API_KEY is not set, so the gemini provider cannot answer."
+    warn "  The parser works without this."
 fi
 
 cat <<'DONE'
@@ -272,6 +276,6 @@ Setup complete.
   polarity diff 'knife AND NOT "bk"' 'knife AND "bk"'
   polarity extract -i data/sample_expressions.csv -o out/
 
-Both commands exit non-zero on a problem, so they work as pre-commit hooks.
+`extract` fails on a rule that can never match, `diff` on a change in meaning, so both work as hooks.
 NOT distributes by De Morgan: NOT (a OR b) forbids both terms, NOT (a AND b) only the pair.
 DONE
