@@ -1,8 +1,60 @@
 # Polarity
 
-Parses classification expressions into an AST and reports, for each keyword, what its presence actually means for the rule — required, optional, excluded, or conditional. Also compares two versions of an expression, says whether they match different items, and gives an example of an item that changes.
+**What will this rule change do before it goes live?**
 
-Runs with no credentials. Google Gemini or Claude on Bedrock can be enabled for expressions the grammar rejects.
+Shops, mail filters and moderation teams block things with rules made of words: `(knife OR dagger) AND NOT butter`. Someone improves a rule, it looks sensible, and the next day a few hundred harmless items are blocked, or dangerous ones come through.
+
+Polarity tries the change on your own items first. It shows which would newly be blocked, which would newly be let through, and which words decide it.
+
+```bash
+git clone https://github.com/sathesfaction07/polarity && cd polarity
+python -m venv .venv
+source .venv/bin/activate       # Windows: .venv\Scripts\activate
+pip install -e .
+polarity preview "(knife OR dagger) AND NOT butter" "(knife OR dagger OR blade OR machete) AND NOT (butter OR cheese OR toy)" -i examples/listings.csv --should weapon
+```
+
+```
+400 items checked. This change would treat 91 of them differently.
+Blocked today: 50. Blocked after the change: 85.
+
+Newly blocked: 63
+  right for 12, wrong for 51, going by what a person said about them
+  58 because it has blade and doesn't have butter or cheese or toy
+      L-8      Desk fan red
+      L-18     Throwing blade set white
+      L-20     Wiper blade 45 cm
+      and 55 more
+  5 because it has machete and doesn't have butter or cheese or toy
+  ...
+
+Newly let through: 28
+  right for 17, wrong for 11, going by what a person said about them
+  19 because it has toy
+      L-2      Toy knife red
+      L-40     Toy knife brown
+      L-52     Hunting knife 50 cm
+      and 16 more
+  9 because it has cheese
+  ...
+```
+
+The new rule was meant to catch throwing blades and to spare toys. It also blocks desk fans and wiper blades, and it lets a hunting knife through, because its description says "This is not a toy". The 400 listings are invented, by [examples/make.py](examples/make.py).
+
+### With your own rules and items
+
+- **Items:** a CSV file with a header, one item in each row. Every column is searched, except `id`. `brand:acme` in a rule looks only in the column `brand`.
+- **Rules:** a rule in quotes, or a CSV or JSON file with the columns `id` and `expression`. In a file, an item is blocked if any rule matches it, and an item that another rule still blocks isn't counted as let through.
+- **`--should COLUMN`** names a column that says yes or no: should this item be blocked? With it you see how many of the changes are right.
+- **`--allow-list`** if a match lets an item through instead of blocking it.
+- **`-o changed.csv`** writes every changed item with its reason.
+- **In a pipeline:** the exit code is 1 if any item changes. `--ok-blocked 10 --ok-through 0` accepts up to ten newly blocked and none let through.
+
+Words are matched whole: `knife` finds "Knife," and not "knives". `tit*` finds titanium. If your items never contain a keyword, that is said, because then the preview can't show what it does.
+
+The matching is checked against SQLite's own search engine: 3,000 random rules, the same items found every time.
+
+The rest of this page is about the other two commands. `extract` shows what each keyword does in a rule, and `diff` says what a change means without any items.
 
 ---
 
@@ -220,6 +272,10 @@ Reports `added`, `removed`, `polarity_flipped` and `cosmetic` changes, plus `reg
 
 Exits 0 when both versions mean the same, however differently they are written, 1 when they don't, and 2 when one cannot be read. With more than 20 keywords the meaning is not known, and it exits 1.
 
+### `preview BEFORE AFTER -i ITEMS`
+
+Described at the top of this page. Exits 0 when no more items change than you accept, 1 when more do, and 2 when something cannot be read.
+
 ### `doctor`
 
 Provider availability with install commands, the grammar and its precedence, all four polarities with examples, and the De Morgan rule stated explicitly — it is the thing most likely to surprise someone reading the output.
@@ -229,7 +285,7 @@ Provider availability with install commands, the grammar and its precedence, all
 ## Testing
 
 ```bash
-pytest                      # 1434 tests, ~7s
+pytest                      # 1508 tests, ~15s
 pytest tests/unit -v
 pytest tests/integration -v
 pytest --cov=key_extract --cov-report=term-missing
@@ -319,4 +375,4 @@ Every test passed while these were true:
 | The `id` of a rule was in none of the output files, and rows without a rule were dropped without a word | Both reported |
 | 1,000 nested brackets crashed it | An error |
 
-**Limits.** Keywords are treated as independent, except that `titanium` implies `tit*`. It does not know that a text with "butter knife" also contains knife, so `"butter knife" AND NOT knife` is not reported as impossible. It compares rules with each other and doesn't run them on a catalogue.
+**Limits.** `extract` and `diff` treat keywords as independent, except that `titanium` implies `tit*`. They do not know that a text with "butter knife" also contains knife, so `"butter knife" AND NOT knife` is not reported as impossible. `preview` works with real texts and has no such gap, but it only shows what happens to the items you give it. Your own system may match words in another way, for example inside longer words. Then compare a few of its results first.

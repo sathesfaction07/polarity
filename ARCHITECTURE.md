@@ -2,7 +2,7 @@
 
 ## Overview
 
-Polarity parses classification expressions — boolean rules over keywords — into an AST, then reports for each keyword what its presence means for whether the rule matches. It also compares two versions of an expression and names the changes a keyword-list diff cannot see.
+Polarity parses classification expressions — boolean rules over keywords — into an AST, then reports for each keyword what its presence means for whether the rule matches. It also compares two versions of an expression and names the changes a keyword-list diff cannot see. `preview.py` runs two versions on a file of items and shows which would be treated differently, with the keywords that settle it; see [ADR 003](docs/adr/003-preview-on-your-own-items.md).
 
 **Design principle:** polarity is a property of a keyword's position in the tree, not of the text around it. Everything interesting in this codebase follows from taking that seriously, including the two bugs that came from not taking it seriously enough at first.
 

@@ -5,7 +5,7 @@ build-backend = "hatchling.build"
 [project]
 name = "polarity"
 version = "1.0.0"
-description = "Parses classification expressions into an AST and extracts keywords with sound inclusion/exclusion polarity, with a semantic diff between two versions"
+description = "Shows what a change to a keyword rule will block or let through, before it goes live"
 readme = "README.md"
 requires-python = ">=3.11"
 dependencies = [

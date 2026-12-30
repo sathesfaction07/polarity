@@ -23,13 +23,23 @@ jobs:
         run: pip install -e ".[dev,excel]"
 
       - name: Lint
-        run: ruff check src tests
+        run: ruff check src tests examples
 
       - name: Test
         run: pytest -q --cov=key_extract --cov-report=term-missing
 
       - name: Doctor runs without a network
         run: polarity doctor
+
+      - name: A rule change is tried on real items before it goes live
+        run: |
+          before='(knife OR dagger) AND NOT butter'
+          after='(knife OR dagger OR blade OR machete) AND NOT (butter OR cheese OR toy)'
+          ! polarity preview "$before" "$after" -i examples/listings.csv --should weapon > preview.txt
+          cat preview.txt
+          grep -q "^Newly blocked: 63" preview.txt
+          grep -q "^Newly let through: 28" preview.txt
+          polarity preview "$before" "NOT butter AND (dagger OR knife)" -i examples/listings.csv
 
       - name: The shipped sample data still parses
         # E-9 is deliberately self-contradictory, so a non-zero exit is expected;

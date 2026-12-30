@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import dataclasses
 import logging
 import sys
 from pathlib import Path
@@ -13,6 +14,7 @@ from .core.diff import diff_expressions
 from .core.extract import extract as parser_extract
 from .io import load_expressions, write_results
 from .models import ChangeKind, Extraction, Polarity
+from .preview import Change, preview, read_items, read_rules, write_changes
 from .providers import Provider, availability, get_provider
 
 _POLARITY_COLOUR = {
@@ -289,6 +291,83 @@ def diff(before: str, after: str, tree: bool) -> None:
         click.echo("more than 20 keywords, so whether the meaning changed is not known")
 
     if not result.unchanged and not result.same_meaning:
+        sys.exit(1)
+
+
+def _plural(count: int, word: str) -> str:
+    return f"{count} {word}{'' if count == 1 else 's'}"
+
+
+def _show_changes(title: str, changes: list[Change], show: int) -> None:
+    """The changes put together by reason, the most common one first."""
+    click.echo("")
+    click.echo(click.style(f"{title}: {len(changes)}", bold=True))
+    judged = [c.item.should for c in changes if c.item.should is not None]
+    if judged:
+        blocked = changes[0].blocked
+        fine = sum(should is blocked for should in judged)
+        click.echo(f"  right for {fine}, wrong for {len(judged) - fine}, going by what a person "
+                   "said about them")
+    groups: dict[tuple[str, str], list[Change]] = {}
+    for change in changes:
+        groups.setdefault((change.rule, change.why), []).append(change)
+    for (rule, why), found in sorted(groups.items(), key=lambda g: -len(g[1])):
+        click.echo(f"  {len(found)} because {why}" + (f"  (rule {rule})" if rule else ""))
+        for change in found[:show]:
+            click.echo(f"      {change.item.id:<8} {change.item.title[:70]}")
+        if len(found) > show:
+            click.echo(f"      and {len(found) - show} more")
+
+
+@main.command(name="preview")
+@click.argument("before")
+@click.argument("after")
+@click.option("-i", "--items", required=True, help="CSV with your items, one in each row.",
+              type=click.Path(exists=True, dir_okay=False, path_type=Path))
+@click.option("--should", default="", metavar="COLUMN",
+              help="Column that says, yes or no, whether an item should be blocked.")
+@click.option("--allow-list", is_flag=True,
+              help="A match lets an item through, instead of blocking it.")
+@click.option("--ok-blocked", default=0, metavar="N", help="Accept up to N newly blocked.")
+@click.option("--ok-through", default=0, metavar="N", help="Accept up to N newly let through.")
+@click.option("--show", default=3, show_default=True, help="Examples for each reason.")
+@click.option("-o", "--output", type=click.Path(dir_okay=False, path_type=Path),
+              help="Write every changed item to this CSV.")
+def preview_command(before: str, after: str, items: Path, should: str, allow_list: bool,
+                    ok_blocked: int, ok_through: int, show: int, output: Path | None) -> None:
+    """
+    What will this rule change do before it goes live?
+
+    BEFORE and AFTER are rules, or CSV or JSON files of rules. Shows which of your items would
+    newly be blocked and which newly let through, and which words decide it.
+
+    Exits 1 when more items change than you accept, and 2 when something cannot be read.
+    """
+    try:
+        result = preview(read_rules(before), read_rules(after), read_items(items, should))
+    except (OSError, ValueError) as error:
+        click.echo(f"Error: {error}", err=True)
+        sys.exit(2)
+
+    if allow_list:  # a match is good news here: turn both the words and the judgement round
+        result.before, result.after = result.items - result.before, result.items - result.after
+        result.changes = [dataclasses.replace(c, blocked=not c.blocked) for c in result.changes]
+    blocked, through = result.of(True), result.of(False)
+    click.echo(f"{_plural(result.items, 'item')} checked. This change would treat "
+               f"{len(result.changes) or 'none'} of them differently.")
+    click.echo(f"Blocked today: {result.before}. Blocked after the change: {result.after}.")
+    if blocked:
+        _show_changes("Newly blocked", blocked, show)
+    if through:
+        _show_changes("Newly let through", through, show)
+    if result.unseen:
+        click.echo("")
+        click.echo(f"None of your items has: {', '.join(result.unseen)}")
+        click.echo("So this says nothing about items that do.")
+    if output:
+        write_changes(result, output)
+        click.echo(f"\nwrote {output}")
+    if len(blocked) > ok_blocked or len(through) > ok_through:
         sys.exit(1)
 
 
